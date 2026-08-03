@@ -81,18 +81,59 @@ groundMesh.material = groundMat;
 groundMesh.receiveShadows = true;
 
 // River setup with texture and transparency
-const river = BABYLON.MeshBuilder.CreateGround('river', { width: worldSize * 1.2, height: 26 }, scene); 
+const river = BABYLON.MeshBuilder.CreateGround('river', { width: worldSize * 1.2, height: 40 }, scene); 
 river.rotation.y = Math.PI / 4; 
 river.position.y = -1.6;
 const riverMat = new BABYLON.StandardMaterial('riverMat', scene); 
 riverMat.diffuseColor = new BABYLON.Color3(1, 1, 1); // White base to let texture show properly
 const waterTexture = new BABYLON.Texture("objects/water.jpg", scene);
 waterTexture.uScale = 20; 
-waterTexture.vScale = 4;
+waterTexture.vScale = 6;
 riverMat.diffuseTexture = waterTexture;
 riverMat.alpha = 0.5; // Transparent to see character underneath
 riverMat.transparencyMode = BABYLON.Material.MATERIAL_ALPHABLEND;
 river.material = riverMat;
+
+// Extra ponds/lakes: scan the terrain for low-lying dips and flood them with water too
+function spawnPonds() {
+    const step = 10;
+    const lowPoints = [];
+    for (let gx = -worldSize / 2; gx <= worldSize / 2; gx += step) {
+        for (let gz = -worldSize / 2; gz <= worldSize / 2; gz += step) {
+            const h = getTerrainHeight(gx, gz);
+            if (h < -1.3) lowPoints.push({ x: gx, z: gz, h }); // "low altitude" threshold
+        }
+    }
+
+    // Group nearby low points into clusters so each dip gets one pond, not one disc per sample
+    const used = new Array(lowPoints.length).fill(false);
+    const clusters = [];
+    for (let i = 0; i < lowPoints.length; i++) {
+        if (used[i]) continue;
+        const cluster = [lowPoints[i]]; used[i] = true;
+        for (let j = i + 1; j < lowPoints.length; j++) {
+            if (used[j]) continue;
+            const dx = lowPoints[j].x - lowPoints[i].x; const dz = lowPoints[j].z - lowPoints[i].z;
+            if (Math.sqrt(dx * dx + dz * dz) < step * 2.5) { cluster.push(lowPoints[j]); used[j] = true; }
+        }
+        clusters.push(cluster);
+    }
+
+    clusters.forEach((cluster, idx) => {
+        if (cluster.length < 3) return; // skip tiny/noisy dips
+        let sumX = 0, sumZ = 0, minH = Infinity;
+        cluster.forEach(p => { sumX += p.x; sumZ += p.z; if (p.h < minH) minH = p.h; });
+        const cx = sumX / cluster.length; const cz = sumZ / cluster.length;
+        const spread = Math.max(6, Math.sqrt(cluster.length) * step * 0.8);
+
+        const pond = BABYLON.MeshBuilder.CreateDisc(`pond_${idx}`, { radius: spread, tessellation: 32 }, scene);
+        pond.rotation.x = Math.PI / 2;
+        pond.position.set(cx, minH - 0.3, cz);
+        pond.material = riverMat; // same water.jpg shading as the main river
+        pond.receiveShadows = true;
+    });
+}
+spawnPonds();
 
 // --- 3. ENVIRONMENT OBJECTS ---
 const destructibles = []; const houses = []; const items = [];
@@ -201,14 +242,15 @@ function spawnStone(id, x, z) {
 function spawnBush(x, z) {
     const groundY = getTerrainHeight(x, z);
 
-    const clusterCount = 4 + Math.floor(prng() * 4); // 4-7 leaf clumps make up one bush
-    const bushRadius = 0.9 + prng() * 0.6;
+    const bushScale = 0.5 + prng() * 1.7; // overall bush size: some small, some large
+    const clusterCount = Math.max(3, Math.round((4 + prng() * 4) * bushScale)); // more/bigger clumps for larger bushes
+    const bushRadius = (0.9 + prng() * 0.6) * bushScale;
     for (let i = 0; i < clusterCount; i++) {
         const angle = prng() * Math.PI * 2;
         const dist = prng() * bushRadius;
         const px = x + Math.cos(angle) * dist;
         const pz = z + Math.sin(angle) * dist;
-        const size = 0.8 + prng() * 0.9; // random leaf-clump size for variety
+        const size = (0.8 + prng() * 0.9) * bushScale; // random leaf-clump size for variety
         const py = groundY + size * 0.35 + prng() * 0.35;
 
         const leaf1 = BABYLON.MeshBuilder.CreatePlane('leaf', { size: size }, scene);
@@ -260,14 +302,14 @@ async function initEnvironment() {
     baseTree = await loadMergedMesh("tree.obj");
 
     let objectCounter = 0;
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < 260; i++) {
         const randX = (prng() - 0.5) * (worldSize - 20); const randZ = (prng() - 0.5) * (worldSize - 20);
         if (Math.abs(randX) < 15 && Math.abs(randZ) < 15) continue;
         let rng = prng();
-        if(rng < 0.05) spawnHouse(objectCounter++, randX, randZ);
-        else if(rng < 0.4) spawnTree(objectCounter++, randX, randZ);
-        else if(rng < 0.65) spawnStone(objectCounter++, randX, randZ);
-        else spawnBush(randX, randZ);
+        if(rng < 0.04) spawnHouse(objectCounter++, randX, randZ);
+        else if(rng < 0.32) spawnTree(objectCounter++, randX, randZ);
+        else if(rng < 0.5) spawnStone(objectCounter++, randX, randZ);
+        else spawnBush(randX, randZ); // bushes now make up the largest share (~50%)
     }
 }
 initEnvironment();
