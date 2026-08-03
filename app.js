@@ -72,11 +72,6 @@ const groundMesh = BABYLON.MeshBuilder.CreateGround('ground', { width: worldSize
 const groundMat = new BABYLON.StandardMaterial('groundMat', scene);
 groundMat.specularColor = new BABYLON.Color3(0, 0, 0);
 
-const landTexture = new BABYLON.Texture("objects/landShading.png", scene);
-landTexture.uScale = 15;
-landTexture.vScale = 15;
-groundMat.diffuseTexture = landTexture;
-
 groundMesh.material = groundMat;
 groundMesh.receiveShadows = true;
 
@@ -85,11 +80,7 @@ const river = BABYLON.MeshBuilder.CreateGround('river', { width: worldSize * 1.2
 river.rotation.y = Math.PI / 4; 
 river.position.y = -1.6;
 const riverMat = new BABYLON.StandardMaterial('riverMat', scene); 
-riverMat.diffuseColor = new BABYLON.Color3(1, 1, 1); // White base to let texture show properly
-const waterTexture = new BABYLON.Texture("objects/water.jpg", scene);
-waterTexture.uScale = 20; 
-waterTexture.vScale = 4;
-riverMat.diffuseTexture = waterTexture;
+riverMat.diffuseColor = new BABYLON.Color3(0.25, 0.45, 0.75); // Flat water color
 riverMat.alpha = 0.5; // Transparent to see character underneath
 riverMat.transparencyMode = BABYLON.Material.MATERIAL_ALPHABLEND;
 river.material = riverMat;
@@ -98,35 +89,14 @@ river.material = riverMat;
 const destructibles = []; const houses = []; const items = [];
 
 // Trees and Leaves
-const trunkMat = makeStandardMaterial('trunkMat', new BABYLON.Color3(1, 1, 1));
-trunkMat.diffuseTexture = new BABYLON.Texture("objects/treeBody.jpg", scene);
+const trunkMat = makeStandardMaterial('trunkMat', new BABYLON.Color3(0.4, 0.28, 0.16));
 const leafMat = makeStandardMaterial('leafMat', new BABYLON.Color3(0.24, 0.52, 0.24));
 
 // Stones
-const stoneMat = makeStandardMaterial('stoneMat', new BABYLON.Color3(1, 1, 1));
-stoneMat.diffuseTexture = new BABYLON.Texture("objects/stone.jpg", scene);
+const stoneMat = makeStandardMaterial('stoneMat', new BABYLON.Color3(0.55, 0.55, 0.58));
 
 // Bushes
 const bushMat = makeStandardMaterial('bushMat', new BABYLON.Color3(0.15, 0.4, 0.15));
-
-let baseTree = null, baseRock = null, baseBush = null;
-
-async function loadMergedMesh(filename) {
-    try {
-        const result = await BABYLON.SceneLoader.ImportMeshAsync("", "objects/", filename, scene);
-        const meshes = result.meshes.filter(m => m.geometry);
-        if (meshes.length > 0) {
-            const merged = BABYLON.Mesh.MergeMeshes(meshes, true, true, undefined, false, true);
-            if (merged) {
-                merged.isVisible = false;
-                return merged;
-            }
-        }
-    } catch (e) {
-        console.warn(`Could not load ${filename}, using primitive placeholders instead.`, e);
-    }
-    return null;
-}
 
 function spawnTree(id, x, z) {
     const groundY = getTerrainHeight(x, z); 
@@ -134,22 +104,11 @@ function spawnTree(id, x, z) {
     treeGroup.position.set(x, groundY, z);
     
     const treeMeshes = [];
-    if (baseTree) {
-        const clone = baseTree.clone("treeClone_" + id);
-        clone.isVisible = true;
-        const scale = 0.7 + prng() * 0.8;
-        clone.scaling.set(scale, scale, scale);
-        clone.rotation.y = prng() * Math.PI * 2;
-        clone.parent = treeGroup;
-        shadowGenerator.addShadowCaster(clone);
-        treeMeshes.push(clone);
-    } else {
-        const trunk = BABYLON.MeshBuilder.CreateCylinder('trunk', { height: 2.6, diameterTop: 0.5, diameterBottom: 0.75 }, scene);
-        trunk.position.y = 1.3; trunk.material = trunkMat; trunk.parent = treeGroup; shadowGenerator.addShadowCaster(trunk);
-        treeMeshes.push(trunk);
-        const blobs = [{ x: 0, y: 3.3, z: 0, s: 1.6 }, { x: 0.7, y: 3.0, z: 0.4, s: 1.15 }, { x: -0.7, y: 3.0, z: -0.3, s: 1.2 }];
-        blobs.forEach(b => { const blob = BABYLON.MeshBuilder.CreateSphere('leaf', { diameter: b.s * 2, segments: 8 }, scene); blob.position.set(b.x, b.y, b.z); blob.material = leafMat; blob.parent = treeGroup; shadowGenerator.addShadowCaster(blob); treeMeshes.push(blob); });
-    }
+    const trunk = BABYLON.MeshBuilder.CreateCylinder('trunk', { height: 2.6, diameterTop: 0.5, diameterBottom: 0.75 }, scene);
+    trunk.position.y = 1.3; trunk.material = trunkMat; trunk.parent = treeGroup; shadowGenerator.addShadowCaster(trunk);
+    treeMeshes.push(trunk);
+    const blobs = [{ x: 0, y: 3.3, z: 0, s: 1.6 }, { x: 0.7, y: 3.0, z: 0.4, s: 1.15 }, { x: -0.7, y: 3.0, z: -0.3, s: 1.2 }];
+    blobs.forEach(b => { const blob = BABYLON.MeshBuilder.CreateSphere('leaf', { diameter: b.s * 2, segments: 8 }, scene); blob.position.set(b.x, b.y, b.z); blob.material = leafMat; blob.parent = treeGroup; shadowGenerator.addShadowCaster(blob); treeMeshes.push(blob); });
     destructibles.push({ id, node: treeGroup, meshes: treeMeshes, hp: 2, radius: 2, hoppable: true, topY: groundY + 2.6, mat: trunkMat });
 }
 
@@ -159,47 +118,23 @@ function spawnStone(id, x, z) {
     stoneGroup.position.set(x, groundY, z);
     
     const meshes = [];
-    if (baseRock) {
-        const clone = baseRock.clone("rockClone_" + id);
-        clone.isVisible = true;
-        const scale = 0.5 + prng() * 1.2;
-        clone.scaling.set(scale, scale, scale);
-        clone.rotation.set(prng() * Math.PI, prng() * Math.PI, prng() * Math.PI);
-        clone.parent = stoneGroup;
-        shadowGenerator.addShadowCaster(clone);
-        meshes.push(clone);
-    } else {
-        const stone = BABYLON.MeshBuilder.CreateIcoSphere('stoneMesh', { radius: 1.2, subdivisions: 1 }, scene);
-        stone.position.y = 0.6; stone.material = stoneMat; stone.parent = stoneGroup;
-        stone.rotation.set(prng(), prng(), prng()); stone.scaling.set(1, 0.6 + prng() * 0.4, 1);
-        shadowGenerator.addShadowCaster(stone);
-        meshes.push(stone);
-    }
+    const stone = BABYLON.MeshBuilder.CreateIcoSphere('stoneMesh', { radius: 1.2, subdivisions: 1 }, scene);
+    stone.position.y = 0.6; stone.material = stoneMat; stone.parent = stoneGroup;
+    stone.rotation.set(prng(), prng(), prng()); stone.scaling.set(1, 0.6 + prng() * 0.4, 1);
+    shadowGenerator.addShadowCaster(stone);
+    meshes.push(stone);
     destructibles.push({ id, node: stoneGroup, meshes: meshes, hp: 3, radius: 1.5, hoppable: true, topY: groundY + 1.2, mat: stoneMat });
 }
 
 function spawnBush(x, z) {
     const groundY = getTerrainHeight(x, z);
     
-    if (baseBush) {
-        const bushCount = 1 + Math.floor(prng() * 3);
-        for(let i=0; i<bushCount; i++) {
-            const clone = baseBush.clone("bushClone");
-            clone.isVisible = true;
-            const scale = 0.6 + prng() * 1.0;
-            clone.scaling.set(scale, scale, scale);
-            clone.rotation.y = prng() * Math.PI * 2;
-            clone.position.set(x + (prng()-0.5)*1.5, groundY, z + (prng()-0.5)*1.5);
-            shadowGenerator.addShadowCaster(clone);
-        }
-    } else {
-        const bushCount = 2 + Math.floor(prng() * 3);
-        for(let i=0; i<bushCount; i++) {
-            const bush = BABYLON.MeshBuilder.CreateIcoSphere('bush', { radius: 1.5, subdivisions: 2 }, scene);
-            bush.position.set(x + (prng()-0.5)*1.5, groundY + 0.8 + (prng()*0.5), z + (prng()-0.5)*1.5); bush.material = bushMat;
-            const scale = 0.6 + prng() * 2.5;
-            bush.scaling.set(scale, scale * 0.7, scale);
-        }
+    const bushCount = 2 + Math.floor(prng() * 3);
+    for(let i=0; i<bushCount; i++) {
+        const bush = BABYLON.MeshBuilder.CreateIcoSphere('bush', { radius: 1.5, subdivisions: 2 }, scene);
+        bush.position.set(x + (prng()-0.5)*1.5, groundY + 0.8 + (prng()*0.5), z + (prng()-0.5)*1.5); bush.material = bushMat;
+        const scale = 0.6 + prng() * 2.5;
+        bush.scaling.set(scale, scale * 0.7, scale);
     }
 }
 
@@ -235,11 +170,7 @@ function spawnHouse(id, x, z) {
     items.push({ id: `item_${id}`, mesh: crystal, active: true, x, z });
 }
 
-async function initEnvironment() {
-    baseTree = await loadMergedMesh("tree.obj");
-    baseRock = await loadMergedMesh("rock.obj");
-    baseBush = await loadMergedMesh("redBush.obj");
-
+function initEnvironment() {
     let objectCounter = 0;
     for (let i = 0; i < 200; i++) {
         const randX = (prng() - 0.5) * (worldSize - 20); const randZ = (prng() - 0.5) * (worldSize - 20);
