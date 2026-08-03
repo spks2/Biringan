@@ -1,0 +1,706 @@
+// --- 1. ENGINE / SCENE / CAMERA / LIGHTS ---
+if (typeof BABYLON === 'undefined') {
+    throw new Error('BABYLON is not defined - CDN script did not load');
+}
+
+const canvas = document.getElementById('game-container');
+const engine = new BABYLON.Engine(canvas, true, { stencil: true });
+const scene = new BABYLON.Scene(engine);
+scene.clearColor = new BABYLON.Color4(0.53, 0.72, 0.85, 1);
+scene.fogMode = BABYLON.Scene.FOGMODE_EXP2;
+scene.fogDensity = 0.012;
+scene.fogColor = new BABYLON.Color3(0.53, 0.72, 0.85);
+
+const camera = new BABYLON.UniversalCamera('cam', new BABYLON.Vector3(0, 8, -15), scene);
+camera.minZ = 0.1; camera.fov = 1.0; scene.activeCamera = camera;
+
+const hemiLight = new BABYLON.HemisphericLight('hemi', new BABYLON.Vector3(0, 1, 0), scene);
+hemiLight.intensity = 0.55; hemiLight.groundColor = new BABYLON.Color3(0.25, 0.3, 0.2);
+const sunLight = new BABYLON.DirectionalLight('sun', new BABYLON.Vector3(-0.5, -1, -0.4), scene);
+sunLight.intensity = 0.9; sunLight.position = new BABYLON.Vector3(80, 150, 80);
+
+const shadowGenerator = new BABYLON.ShadowGenerator(1024, sunLight);
+shadowGenerator.useBlurExponentialShadowMap = true; shadowGenerator.blurKernel = 16;
+
+function hexToColor3(hex) { return new BABYLON.Color3(((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255); }
+function makeUnlitMaterial(name, color3, alpha = 1) { const mat = new BABYLON.StandardMaterial(name, scene); mat.emissiveColor = color3; mat.diffuseColor = color3; mat.disableLighting = true; mat.alpha = alpha; return mat; }
+function makeStandardMaterial(name, color3, alpha = 1) { const mat = new BABYLON.StandardMaterial(name, scene); mat.diffuseColor = color3; mat.specularColor = new BABYLON.Color3(0.05, 0.05, 0.05); mat.alpha = alpha; return mat; }
+
+const oldHpUi = document.getElementById('hp-bar'); if(oldHpUi) oldHpUi.style.display = 'none';
+const GRAVITY = -0.02; const JUMP_FORCE = 0.42; const PLAYER_RADIUS = 0.6;
+
+// --- 2. DETERMINISTIC MAP GENERATION (SEED) ---
+let mapSeed = 12345;
+function prng() {
+    mapSeed = (mapSeed * 16807) % 2147483647;
+    return (mapSeed - 1) / 2147483646;
+}
+
+const worldSize = 250;
+const mountainPeaks = [ { x: 75, z: 75, r: 45, h: 22 }, { x: -75, z: 75, r: 45, h: 19 }, { x: 75, z: -75, r: 45, h: 24 }, { x: -75, z: -75, r: 45, h: 20 } ];
+
+function getTerrainHeight(x, z) {
+    let h = Math.sin(x * 0.03) * Math.cos(z * 0.03) * 3;
+    h += Math.sin(x * 0.07 + 10) * Math.cos(z * 0.05 + 5) * 1.4;
+    for (const p of mountainPeaks) {
+        const d = Math.sqrt((x - p.x) ** 2 + (z - p.z) ** 2);
+        if (d < p.r) h += p.h * Math.pow(Math.cos((d / p.r) * Math.PI / 2), 2);
+    }
+    const riverDist = Math.abs((x - z) - 0) / Math.SQRT2;
+    if (riverDist < 14) h -= Math.pow(Math.cos((riverDist / 14) * Math.PI / 2), 2) * (h > -2 ? h + 2 : 0);
+    return h;
+}
+
+const groundMesh = BABYLON.MeshBuilder.CreateGround('ground', { width: worldSize, height: worldSize, subdivisions: 110, updatable: true }, scene);
+(function sculptTerrain() {
+    const positions = groundMesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+    const colors = [];
+    for (let i = 0; i < positions.length; i += 3) {
+        const x = positions[i], z = positions[i + 2]; const h = getTerrainHeight(x, z); positions[i + 1] = h;
+        let r, g, b;
+        if (h > 15) { r = 0.88; g = 0.88; b = 0.92; } else if (h > 7) { r = 0.42; g = 0.38; b = 0.34; } else if (h < -1.5) { r = 0.35; g = 0.32; b = 0.22; }
+        else { const t = Math.max(0, Math.min(1, h / 7)); r = 0.18 + t * 0.14; g = 0.5 - t * 0.08; b = 0.16; }
+        colors.push(r, g, b, 1);
+    }
+    groundMesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions);
+    groundMesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, colors);
+    const normals = []; BABYLON.VertexData.ComputeNormals(positions, groundMesh.getIndices(), normals);
+    groundMesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, normals);
+})();
+const groundMat = new BABYLON.StandardMaterial('groundMat', scene); groundMat.specularColor = new BABYLON.Color3(0, 0, 0); groundMesh.material = groundMat; groundMesh.receiveShadows = true;
+
+const river = BABYLON.MeshBuilder.CreateGround('river', { width: worldSize * 1.2, height: 26 }, scene); river.rotation.y = Math.PI / 4; river.position.y = -1.6;
+const riverMat = new BABYLON.StandardMaterial('riverMat', scene); riverMat.diffuseColor = new BABYLON.Color3(0.18, 0.45, 0.75); riverMat.alpha = 0.8; river.material = riverMat;
+
+// --- 3. ENVIRONMENT OBJECTS ---
+const destructibles = []; const houses = []; const items = [];
+const trunkMat = makeStandardMaterial('trunkMat', new BABYLON.Color3(0.42, 0.28, 0.18));
+const leafMat = makeStandardMaterial('leafMat', new BABYLON.Color3(0.24, 0.52, 0.24));
+const stoneMat = makeStandardMaterial('stoneMat', new BABYLON.Color3(0.4, 0.4, 0.43));
+const bushMat = makeStandardMaterial('bushMat', new BABYLON.Color3(0.15, 0.4, 0.15));
+
+let baseTree = null, baseRock = null, baseBush = null;
+
+async function loadMergedMesh(filename) {
+    try {
+        const result = await BABYLON.SceneLoader.ImportMeshAsync("", "objects/", filename, scene);
+        const meshes = result.meshes.filter(m => m.geometry);
+        if (meshes.length > 0) {
+            const merged = BABYLON.Mesh.MergeMeshes(meshes, true, true, undefined, false, true);
+            if (merged) {
+                merged.isVisible = false;
+                return merged;
+            }
+        }
+    } catch (e) {
+        console.warn(`Could not load ${filename}, using primitive placeholders instead.`, e);
+    }
+    return null;
+}
+
+function spawnTree(id, x, z) {
+    const groundY = getTerrainHeight(x, z); 
+    const treeGroup = new BABYLON.TransformNode('tree_' + id, scene); 
+    treeGroup.position.set(x, groundY, z);
+    
+    const treeMeshes = [];
+    if (baseTree) {
+        const clone = baseTree.clone("treeClone_" + id);
+        clone.isVisible = true;
+        const scale = 0.7 + prng() * 0.8; // Random scale from 0.7x to 1.5x
+        clone.scaling.set(scale, scale, scale);
+        clone.rotation.y = prng() * Math.PI * 2;
+        clone.parent = treeGroup;
+        shadowGenerator.addShadowCaster(clone);
+        treeMeshes.push(clone);
+    } else {
+        const trunk = BABYLON.MeshBuilder.CreateCylinder('trunk', { height: 2.6, diameterTop: 0.5, diameterBottom: 0.75 }, scene);
+        trunk.position.y = 1.3; trunk.material = trunkMat; trunk.parent = treeGroup; shadowGenerator.addShadowCaster(trunk);
+        treeMeshes.push(trunk);
+        const blobs = [{ x: 0, y: 3.3, z: 0, s: 1.6 }, { x: 0.7, y: 3.0, z: 0.4, s: 1.15 }, { x: -0.7, y: 3.0, z: -0.3, s: 1.2 }];
+        blobs.forEach(b => { const blob = BABYLON.MeshBuilder.CreateSphere('leaf', { diameter: b.s * 2, segments: 8 }, scene); blob.position.set(b.x, b.y, b.z); blob.material = leafMat; blob.parent = treeGroup; shadowGenerator.addShadowCaster(blob); treeMeshes.push(blob); });
+    }
+    destructibles.push({ id, node: treeGroup, meshes: treeMeshes, hp: 2, radius: 2, hoppable: true, topY: groundY + 2.6, mat: trunkMat });
+}
+
+function spawnStone(id, x, z) {
+    const groundY = getTerrainHeight(x, z); 
+    const stoneGroup = new BABYLON.TransformNode('stone_' + id, scene); 
+    stoneGroup.position.set(x, groundY, z);
+    
+    const meshes = [];
+    if (baseRock) {
+        const clone = baseRock.clone("rockClone_" + id);
+        clone.isVisible = true;
+        const scale = 0.5 + prng() * 1.2; // Random scale from 0.5x to 1.7x
+        clone.scaling.set(scale, scale, scale);
+        clone.rotation.set(prng() * Math.PI, prng() * Math.PI, prng() * Math.PI);
+        clone.parent = stoneGroup;
+        shadowGenerator.addShadowCaster(clone);
+        meshes.push(clone);
+    } else {
+        const stone = BABYLON.MeshBuilder.CreateIcoSphere('stoneMesh', { radius: 1.2, subdivisions: 1 }, scene);
+        stone.position.y = 0.6; stone.material = stoneMat; stone.parent = stoneGroup;
+        stone.rotation.set(prng(), prng(), prng()); stone.scaling.set(1, 0.6 + prng() * 0.4, 1);
+        shadowGenerator.addShadowCaster(stone);
+        meshes.push(stone);
+    }
+    destructibles.push({ id, node: stoneGroup, meshes: meshes, hp: 3, radius: 1.5, hoppable: true, topY: groundY + 1.2, mat: stoneMat });
+}
+
+function spawnBush(x, z) {
+    const groundY = getTerrainHeight(x, z);
+    
+    if (baseBush) {
+        const bushCount = 1 + Math.floor(prng() * 3);
+        for(let i=0; i<bushCount; i++) {
+            const clone = baseBush.clone("bushClone");
+            clone.isVisible = true;
+            const scale = 0.6 + prng() * 1.0; // Random scale from 0.6x to 1.6x
+            clone.scaling.set(scale, scale, scale);
+            clone.rotation.y = prng() * Math.PI * 2;
+            clone.position.set(x + (prng()-0.5)*1.5, groundY, z + (prng()-0.5)*1.5);
+            shadowGenerator.addShadowCaster(clone);
+        }
+    } else {
+        const bushCount = 2 + Math.floor(prng() * 3);
+        for(let i=0; i<bushCount; i++) {
+            const bush = BABYLON.MeshBuilder.CreateIcoSphere('bush', { radius: 1.5, subdivisions: 2 }, scene);
+            bush.position.set(x + (prng()-0.5)*1.5, groundY + 0.8 + (prng()*0.5), z + (prng()-0.5)*1.5); bush.material = bushMat;
+            const scale = 0.6 + prng() * 2.5;
+            bush.scaling.set(scale, scale * 0.7, scale);
+        }
+    }
+}
+
+function spawnHouse(id, x, z) {
+    const groundY = getTerrainHeight(x, z);
+    const houseGroup = new BABYLON.TransformNode(`house_${id}`, scene);
+    houseGroup.position.set(x, groundY, z);
+    
+    const wallMat = makeStandardMaterial('wMat', new BABYLON.Color3(0.65, 0.55, 0.45));
+    const roofMat = makeStandardMaterial('rMat', new BABYLON.Color3(0.5, 0.2, 0.2));
+    roofMat.transparencyMode = BABYLON.Material.MATERIAL_ALPHABLEND;
+    
+    const back = BABYLON.MeshBuilder.CreateBox('w1', {width: 6, height: 3.5, depth: 0.5}, scene); back.position.set(0, 1.75, 2.75); back.parent = houseGroup; back.material = wallMat;
+    const left = BABYLON.MeshBuilder.CreateBox('w2', {width: 0.5, height: 3.5, depth: 6}, scene); left.position.set(-2.75, 1.75, 0); left.parent = houseGroup; left.material = wallMat;
+    const right = BABYLON.MeshBuilder.CreateBox('w3', {width: 0.5, height: 3.5, depth: 6}, scene); right.position.set(2.75, 1.75, 0); right.parent = houseGroup; right.material = wallMat;
+    const fl = BABYLON.MeshBuilder.CreateBox('w4', {width: 2, height: 3.5, depth: 0.5}, scene); fl.position.set(-2, 1.75, -2.75); fl.parent = houseGroup; fl.material = wallMat;
+    const fr = BABYLON.MeshBuilder.CreateBox('w5', {width: 2, height: 3.5, depth: 0.5}, scene); fr.position.set(2, 1.75, -2.75); fr.parent = houseGroup; fr.material = wallMat;
+    
+    const roof = BABYLON.MeshBuilder.CreateCylinder('roof', {height: 2.5, diameterTop: 0, diameterBottom: 8.5, tessellation: 4}, scene);
+    roof.position.set(0, 4.75, 0); roof.rotation.y = Math.PI / 4; roof.parent = houseGroup; roof.material = roofMat;
+    
+    [back, left, right, fl, fr, roof].forEach(m => { shadowGenerator.addShadowCaster(m); m.receiveShadows = true; });
+
+    destructibles.push({ id: `h_${id}_1`, node: houseGroup, meshes: [], hp: 9999, radius: 2.2, hoppable: false, topY: 999, offsetX: 0, offsetZ: 3.5 });
+    destructibles.push({ id: `h_${id}_2`, node: houseGroup, meshes: [], hp: 9999, radius: 2.5, hoppable: false, topY: 999, offsetX: -3.0, offsetZ: 0 });
+    destructibles.push({ id: `h_${id}_3`, node: houseGroup, meshes: [], hp: 9999, radius: 2.5, hoppable: false, topY: 999, offsetX: 3.0, offsetZ: 0 });
+    
+    houses.push({ id, x, z, radius: 2.8, roofMat, group: houseGroup });
+    
+    const crystal = BABYLON.MeshBuilder.CreatePolyhedron(`cryst_${id}`, {type: 1, size: 0.6}, scene);
+    crystal.position.set(x, groundY + 1.5, z);
+    crystal.material = makeUnlitMaterial('cmat', new BABYLON.Color3(0.2, 0.9, 0.8));
+    items.push({ id: `item_${id}`, mesh: crystal, active: true, x, z });
+}
+
+async function initEnvironment() {
+    baseTree = await loadMergedMesh("tree.obj");
+    baseRock = await loadMergedMesh("rock.obj");
+    baseBush = await loadMergedMesh("redBush.obj");
+
+    let objectCounter = 0;
+    for (let i = 0; i < 200; i++) {
+        const randX = (prng() - 0.5) * (worldSize - 20); const randZ = (prng() - 0.5) * (worldSize - 20);
+        if (Math.abs(randX) < 15 && Math.abs(randZ) < 15) continue;
+        let rng = prng();
+        if(rng < 0.05) spawnHouse(objectCounter++, randX, randZ);
+        else if(rng < 0.4) spawnTree(objectCounter++, randX, randZ);
+        else if(rng < 0.65) spawnStone(objectCounter++, randX, randZ);
+        else spawnBush(randX, randZ);
+    }
+}
+initEnvironment();
+
+function damageDestructible(obj, damage = 1, broadcast = true, excludePeerId = null) {
+    obj.hp -= damage;
+    if (obj.hp >= 9999) return;
+    playImpactSound();
+    if (broadcast) broadcastToAll({ type: 'HIT_OBJ', id: obj.id, damage: damage }, excludePeerId);
+    
+    if (obj.hp === 1) { obj.meshes.forEach(m => { m.rotation.x += 0.15; if (m.material) m.material.diffuseColor = new BABYLON.Color3(0.2, 0.2, 0.2); }); } 
+    else if (obj.hp <= 0) {
+        const spawnPos = obj.node.position;
+        for (let i = 0; i < 6; i++) {
+            const debris = BABYLON.MeshBuilder.CreateBox('debris', { size: 0.5 }, scene);
+            debris.position.set(spawnPos.x + (Math.random()-0.5), spawnPos.y + 1 + Math.random(), spawnPos.z + (Math.random()-0.5));
+            debris.material = obj.mat;
+            let vX = (Math.random() - 0.5) * 0.4; let vY = 0.2 + Math.random() * 0.3; let vZ = (Math.random() - 0.5) * 0.4;
+            visualEffects.push({
+                mesh: debris, life: 0, maxLife: 30 + Math.random() * 15,
+                update: function () {
+                    this.life++; vY += GRAVITY; this.mesh.position.addInPlace(new BABYLON.Vector3(vX, vY, vZ));
+                    this.mesh.rotation.x += 0.1; this.mesh.rotation.y += 0.2; this.mesh.scaling.scaleInPlace(0.92); return this.life >= this.maxLife;
+                }
+            });
+        }
+        obj.meshes.forEach(m => m.dispose()); obj.node.dispose();
+        const index = destructibles.indexOf(obj); if (index > -1) destructibles.splice(index, 1);
+    }
+}
+
+// --- 4. CHARACTERS & FLOATING HP BARS ---
+const characters = [
+    { name: 'Bulakdat', element: 'Fire', color: 0xff3333, weapon: 'sword' }, { name: 'Coring', element: 'Water', color: 0x3366ff, weapon: 'staff' },
+    { name: 'Kolungo', element: 'Earth', color: 0x8B4513, weapon: 'hammer' }, { name: 'Tipaklong', element: 'Air', color: 0xeeeeee, weapon: 'daggers' }
+];
+
+let activeCharIndex = 0; let playerMesh; let playerHP = 10; const MAX_HP = 10;
+const remotePlayers = new Map();
+let localHouseId = 0;
+
+function createFloatingHPBar(parentMesh) {
+    const bg = BABYLON.MeshBuilder.CreatePlane("hpBg", { width: 1.5, height: 0.2 }, scene);
+    bg.parent = parentMesh; bg.position.y = 2.6; bg.billboardMode = BABYLON.Mesh.BILLBOARDMODE_ALL; bg.material = makeUnlitMaterial('bgMat', new BABYLON.Color3(0.1, 0.1, 0.1));
+    const fill = BABYLON.MeshBuilder.CreatePlane("hpFill", { width: 1.45, height: 0.15 }, scene);
+    fill.parent = bg; fill.position.z = -0.01; fill.material = makeUnlitMaterial('fillMat', new BABYLON.Color3(0.2, 0.9, 0.2));
+    parentMesh.metadata.hpFill = fill;
+}
+
+function updateFloatingHPBar(mesh, currentHp) {
+    if (!mesh || !mesh.metadata || !mesh.metadata.hpFill) return;
+    const pct = Math.max(0, Math.min(1, currentHp / MAX_HP));
+    mesh.metadata.hpFill.scaling.x = pct; mesh.metadata.hpFill.position.x = -(1.45 - (1.45 * pct)) / 2; 
+    mesh.metadata.hpFill.material.emissiveColor = pct < 0.4 ? new BABYLON.Color3(0.9, 0.2, 0.2) : new BABYLON.Color3(0.2, 0.9, 0.2);
+}
+
+function takeDamage(amount) {
+    playerHP = Math.max(0, playerHP - amount); updateFloatingHPBar(playerMesh, playerHP); playImpactSound();
+    if (playerHP <= 0) { alert("You were defeated! Respawning with 10 HP..."); playerHP = MAX_HP; updateFloatingHPBar(playerMesh, playerHP); playerMesh.position.set(0, getTerrainHeight(0, 0), 0); }
+}
+
+function attachWeapon(rightArmPivot, leftArmPivot, weaponType, shadowList) {
+    const steelMat = makeStandardMaterial('steelMat', new BABYLON.Color3(0.75, 0.76, 0.8)); const darkMat = makeStandardMaterial('darkMat', new BABYLON.Color3(0.25, 0.2, 0.15));
+    if (weaponType === 'sword') { const blade = BABYLON.MeshBuilder.CreateBox('b', { width: 0.06, height: 0.7, depth: 0.02 }, scene); blade.material = steelMat; blade.position.set(0, -0.75, 0.05); blade.rotation.x = -0.25; blade.parent = rightArmPivot; shadowList.push(blade); }
+    else if (weaponType === 'staff') { const pole = BABYLON.MeshBuilder.CreateCylinder('p', { height: 1.1, diameter: 0.06 }, scene); pole.material = darkMat; pole.position.set(0, -0.9, 0); pole.parent = rightArmPivot; shadowList.push(pole); }
+    else if (weaponType === 'hammer') { const handle = BABYLON.MeshBuilder.CreateCylinder('h', { height: 0.9, diameter: 0.08 }, scene); handle.material = darkMat; handle.position.set(0, -0.8, 0); handle.parent = rightArmPivot; shadowList.push(handle); }
+    else if (weaponType === 'daggers') { [rightArmPivot, leftArmPivot].forEach(pivot => { const dagger = BABYLON.MeshBuilder.CreateBox('d', { width: 0.05, height: 0.35, depth: 0.02 }, scene); dagger.material = steelMat; dagger.position.set(0, -0.65, 0.03); dagger.parent = pivot; shadowList.push(dagger); }); }
+}
+
+function buildCharacterModel(charIndex) {
+    const character = characters[charIndex]; const root = new BABYLON.TransformNode('hero', scene);
+    const bodyMat = makeStandardMaterial('bodyMat', hexToColor3(character.color)); const armorMat = makeStandardMaterial('armorMat', hexToColor3(character.color).scale(0.55));
+    const shadowCasters = [];
+    function buildLimbPivot(x, y, length) { const pivot = new BABYLON.TransformNode('limbPivot', scene); pivot.parent = root; pivot.position.set(x, y, 0); const mesh = BABYLON.MeshBuilder.CreateCylinder('limb', { height: length, diameterTop: 0.2, diameterBottom: 0.2 }, scene); mesh.position.y = -length / 2; mesh.material = bodyMat; mesh.parent = pivot; shadowCasters.push(mesh); return pivot; }
+    const HIP_Y = 0.9; const leftLegPivot = buildLimbPivot(-0.2, HIP_Y, 0.9); const rightLegPivot = buildLimbPivot(0.2, HIP_Y, 0.9);
+    const torso = BABYLON.MeshBuilder.CreateBox('torso', { width: 0.62, height: 0.7, depth: 0.36 }, scene); torso.position.y = HIP_Y + 0.35; torso.material = armorMat; torso.parent = root; shadowCasters.push(torso);
+    const SHOULDER_Y = torso.position.y + 0.3; const leftArmPivot = buildLimbPivot(-0.4, SHOULDER_Y, 0.6); const rightArmPivot = buildLimbPivot(0.4, SHOULDER_Y, 0.6);
+    attachWeapon(rightArmPivot, leftArmPivot, character.weapon, shadowCasters);
+    const head = BABYLON.MeshBuilder.CreateSphere('head', { diameter: 0.46 }, scene); head.position.y = torso.position.y + 0.58; head.material = bodyMat; head.parent = root; shadowCasters.push(head);
+    shadowCasters.forEach(m => { shadowGenerator.addShadowCaster(m); m.receiveShadows = true; });
+    root.metadata = { leftArmPivot, rightArmPivot, leftLegPivot, rightLegPivot, walkCycle: 0, isMoving: false, gestureState: null, charIndex: charIndex };
+    createFloatingHPBar(root); return root;
+}
+
+function loadCharacter(index) {
+    let oldPos = new BABYLON.Vector3(0, getTerrainHeight(0, 0), 0); if (playerMesh) { oldPos = playerMesh.position.clone(); playerMesh.dispose(); }
+    playerMesh = buildCharacterModel(index); playerMesh.position.copyFrom(oldPos); activeCharIndex = index; updateFloatingHPBar(playerMesh, playerHP);
+    document.querySelectorAll('.char-btn').forEach(btn => btn.classList.remove('active')); document.querySelector(`.char-btn[data-char="${index}"]`).classList.add('active');
+}
+loadCharacter(0);
+
+// --- AUDIO SYSTEM ---
+let audioCtx = null;
+function ensureAudio() { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === 'suspended') audioCtx.resume(); }
+document.body.addEventListener('pointerdown', ensureAudio, { once: true });
+function playTone({ freq, freqEnd = null, duration = 0.2, type = 'sine', volume = 0.25 }) {
+    if (!audioCtx) return; const osc = audioCtx.createOscillator(); const gain = audioCtx.createGain();
+    osc.type = type; osc.frequency.setValueAtTime(freq, audioCtx.currentTime); if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, audioCtx.currentTime + duration);
+    gain.gain.setValueAtTime(volume, audioCtx.currentTime); gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+    osc.connect(gain); gain.connect(audioCtx.destination); osc.start(); osc.stop(audioCtx.currentTime + duration);
+}
+function playNoise({ duration = 0.15, volume = 0.3, filterFreq = 800 }) {
+    if (!audioCtx) return; const bufferSize = Math.max(1, Math.floor(audioCtx.sampleRate * duration));
+    const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate); const data = buffer.getChannelData(0); for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+    const noise = audioCtx.createBufferSource(); noise.buffer = buffer; const filter = audioCtx.createBiquadFilter(); filter.frequency.value = filterFreq;
+    const gain = audioCtx.createGain(); gain.gain.setValueAtTime(volume, audioCtx.currentTime); gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+    noise.connect(filter); filter.connect(gain); gain.connect(audioCtx.destination); noise.start();
+}
+function playJumpSound() { playTone({ freq: 260, freqEnd: 620, duration: 0.22 }); } function playThrowSound() { playTone({ freq: 700, freqEnd: 180, duration: 0.15 }); }
+function playAoeSound() { playTone({ freq: 120, freqEnd: 60, duration: 0.4 }); } function playImpactSound() { playNoise({ duration: 0.15, volume: 0.3, filterFreq: 800 }); }
+
+const cooldowns = { 1: { duration: 3, active: false }, 2: { duration: 5, active: false }, 3: { duration: 6, active: false }, 4: { duration: 12, active: false } };
+function triggerCooldown(id) {
+    if (cooldowns[id].active) return false; cooldowns[id].active = true;
+    const overlay = document.getElementById(`cd-${id}`); let timeLeft = cooldowns[id].duration;
+    overlay.style.display = 'flex'; overlay.innerText = timeLeft;
+    const interval = setInterval(() => { timeLeft--; if (timeLeft <= 0) { clearInterval(interval); cooldowns[id].active = false; overlay.style.display = 'none'; } else overlay.innerText = timeLeft; }, 1000); return true;
+}
+const MAX_MANA = 100; const JUMP_COST = MAX_MANA / 4; const MANA_REGEN_PER_SEC = (MAX_MANA / 4) / 30;
+let mana = MAX_MANA; let velocityY = 0; let isJumping = false;
+const manaFillEl = document.getElementById('mana-fill');
+function updateManaUI() { manaFillEl.style.height = Math.max(0, Math.min(100, (mana / MAX_MANA) * 100)) + '%'; document.getElementById('btn-jump').classList.toggle('no-mana', mana < JUMP_COST - 0.001); }
+function tryJump() { if (editMode || isJumping || mana < JUMP_COST - 0.001) return; mana -= JUMP_COST; updateManaUI(); velocityY = JUMP_FORCE; isJumping = true; playJumpSound(); }
+
+// --- 5. VISUAL EFFECTS & SKILLS ---
+const visualEffects = [];
+function getCameraForwardVector() { const forward = camera.getDirection(BABYLON.Vector3.Forward()); forward.y = 0; return forward.normalize(); }
+function startGesture(type, duration) {
+    playerMesh.metadata.gestureState = { type, startTime: performance.now() / 1000, duration };
+    broadcastToAll({ type: 'GESTURE', peerId: peer.id, gType: type, gDuration: duration });
+}
+
+function fireStun() {
+    if (editMode || !triggerCooldown(1)) return; const aimDir = getCameraForwardVector(); playerMesh.rotation.y = Math.atan2(aimDir.x, aimDir.z); startGesture('punch', 0.5); playThrowSound();
+    const projectile = BABYLON.MeshBuilder.CreateIcoSphere('proj', { radius: 0.5, subdivisions: 1 }, scene);
+    projectile.material = makeUnlitMaterial('projMat', hexToColor3(characters[activeCharIndex].color)); projectile.position.copyFrom(playerMesh.position); projectile.position.y += 1.3;
+    const dx = aimDir.x * 0.6; const dz = aimDir.z * 0.6;
+    visualEffects.push({
+        mesh: projectile, life: 0, maxLife: 40,
+        update: function () {
+            this.life++;
+            if (this.life < 30) {
+                this.mesh.position.x += dx; this.mesh.position.z += dz;
+                for (const obj of destructibles) {
+                    const objX = obj.node.position.x + (obj.offsetX || 0); const objZ = obj.node.position.z + (obj.offsetZ || 0);
+                    if (Math.sqrt(Math.pow(this.mesh.position.x - objX, 2) + Math.pow(this.mesh.position.z - objZ, 2)) < obj.radius + 0.5) { damageDestructible(obj, 1); this.life = 30; break; }
+                }
+                for (const [id, rPlayer] of remotePlayers.entries()) {
+                    if (rPlayer.mesh && rPlayer.mesh.isEnabled() && BABYLON.Vector3.Distance(this.mesh.position, rPlayer.mesh.position) < 1.5) {
+                        sendDirectMessage(id, { type: 'HIT', damage: 1 }); this.life = 30; break;
+                    }
+                }
+            } else { this.mesh.scaling.scaleInPlace(1.1); this.mesh.material.alpha -= 0.1; } return this.life >= this.maxLife;
+        }
+    });
+}
+
+function fireAoE() {
+    if (editMode || !triggerCooldown(2)) return; const aimDir = getCameraForwardVector(); playerMesh.rotation.y = Math.atan2(aimDir.x, aimDir.z); startGesture('raise', 0.8); playAoeSound();
+    const ring = BABYLON.MeshBuilder.CreateTorus('ring', { diameter: 2, thickness: 0.4, tessellation: 32 }, scene);
+    ring.material = makeUnlitMaterial('ringMat', hexToColor3(characters[activeCharIndex].color), 1); ring.position.copyFrom(playerMesh.position); ring.position.y += 0.5;
+    let ringScale = 1; let hitObjects = new Set(); 
+    visualEffects.push({
+        mesh: ring, life: 0, maxLife: 30,
+        update: function () {
+            this.life++; ringScale += 0.3; this.mesh.scaling.set(ringScale, ringScale, ringScale); this.mesh.material.alpha -= 0.03;
+            for (const obj of destructibles) {
+                if (!hitObjects.has(obj)) {
+                    const objX = obj.node.position.x + (obj.offsetX || 0); const objZ = obj.node.position.z + (obj.offsetZ || 0);
+                    if (Math.sqrt(Math.pow(ring.position.x - objX, 2) + Math.pow(ring.position.z - objZ, 2)) < ringScale * 1.0 + obj.radius) { damageDestructible(obj, 2); hitObjects.add(obj); }
+                }
+            }
+            if (this.life === 15) {
+                for (const [id, rPlayer] of remotePlayers.entries()) {
+                    if (rPlayer.mesh && rPlayer.mesh.isEnabled() && BABYLON.Vector3.Distance(ring.position, rPlayer.mesh.position) < ringScale * 1.5) {
+                        sendDirectMessage(id, { type: 'HIT', damage: 2 });
+                    }
+                }
+            }
+            return this.life >= this.maxLife;
+        }
+    });
+}
+function fireUnique() { if (!editMode && triggerCooldown(3)) { startGesture('raise', 0.5); } }
+function fireEnhance() {
+    if (editMode || !triggerCooldown(4)) return; const aimDir = getCameraForwardVector(); playerMesh.rotation.y = Math.atan2(aimDir.x, aimDir.z); startGesture('raise', 2.0); playAoeSound();
+    const aura = BABYLON.MeshBuilder.CreateSphere('aura', { diameter: 3, segments: 16 }, scene); aura.material = makeUnlitMaterial('auraMat', hexToColor3(characters[activeCharIndex].color), 0.7); aura.position.copyFrom(playerMesh.position); aura.position.y += 1.5;
+    visualEffects.push({
+        mesh: aura, life: 0, maxLife: 60,
+        update: function () {
+            this.life++; this.mesh.scaling.scaleInPlace(1.05); this.mesh.material.alpha -= 0.01;
+            if (this.life === 20) {
+                for (const [id, rPlayer] of remotePlayers.entries()) {
+                    if (rPlayer.mesh && rPlayer.mesh.isEnabled() && BABYLON.Vector3.Distance(this.mesh.position, rPlayer.mesh.position) < 6) {
+                        sendDirectMessage(id, { type: 'HIT', damage: 3 });
+                    }
+                }
+            }
+            return this.life >= this.maxLife;
+        }
+    });
+}
+
+// --- 6. POINTER CONTROLS ---
+const joystickZone = document.getElementById('joystick-zone'); const joystickStick = document.getElementById('joystick-stick');
+let isDraggingJoystick = false; let moveVector = { x: 0, y: 0 }; let joystickTouchId = null;
+let cameraAngleH = 0; let cameraAngleV = 0.5; let isRotatingCamera = false; let cameraTouchId = null; let lastTouchX = 0, lastTouchY = 0;
+canvas.addEventListener('pointerdown', (e) => { if (editMode || (e.pointerType === 'mouse' && e.button !== 0)) return; cameraTouchId = e.pointerId; lastTouchX = e.clientX; lastTouchY = e.clientY; isRotatingCamera = true; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', (e) => { if (isRotatingCamera && e.pointerId === cameraTouchId) { cameraAngleH -= (e.clientX - lastTouchX) * 0.008; cameraAngleV += (e.clientY - lastTouchY) * 0.008; cameraAngleV = Math.max(0.1, Math.min(Math.PI / 2.2, cameraAngleV)); lastTouchX = e.clientX; lastTouchY = e.clientY; } });
+const endCamera = (e) => { if (e.pointerId === cameraTouchId) { isRotatingCamera = false; cameraTouchId = null; canvas.releasePointerCapture(e.pointerId); } };
+canvas.addEventListener('pointerup', endCamera); canvas.addEventListener('pointercancel', endCamera);
+joystickZone.addEventListener('pointerdown', (e) => { if (editMode) return; joystickTouchId = e.pointerId; isDraggingJoystick = true; joystickZone.setPointerCapture(e.pointerId); updateJoystick(e); });
+joystickZone.addEventListener('pointermove', (e) => { if (isDraggingJoystick && e.pointerId === joystickTouchId) updateJoystick(e); });
+const endJoystick = (e) => { if (e.pointerId === joystickTouchId) { isDraggingJoystick = false; joystickTouchId = null; joystickStick.style.transform = `translate(-50%, -50%)`; moveVector = { x: 0, y: 0 }; joystickZone.releasePointerCapture(e.pointerId); } };
+joystickZone.addEventListener('pointerup', endJoystick); joystickZone.addEventListener('pointercancel', endJoystick);
+function updateJoystick(e) {
+    const rect = joystickZone.getBoundingClientRect(); const radius = rect.width / 2;
+    let deltaX = e.clientX - (rect.left + radius); let deltaY = e.clientY - (rect.top + radius);
+    const distance = Math.min(Math.sqrt(deltaX * deltaX + deltaY * deltaY), radius); const angle = Math.atan2(deltaY, deltaX);
+    const stickX = Math.cos(angle) * distance; const stickY = Math.sin(angle) * distance;
+    joystickStick.style.transform = `translate(calc(-50% + ${stickX}px), calc(-50% + ${stickY}px))`; moveVector.x = stickX / radius; moveVector.y = stickY / radius;
+}
+document.querySelectorAll('.char-btn').forEach(btn => btn.addEventListener('pointerdown', (e) => { if (!editMode) loadCharacter(parseInt(e.target.getAttribute('data-char'))); }));
+document.getElementById('btn-skill1').addEventListener('pointerdown', fireStun); document.getElementById('btn-skill2').addEventListener('pointerdown', fireAoE);
+document.getElementById('btn-skill3').addEventListener('pointerdown', fireUnique); document.getElementById('btn-skill4').addEventListener('pointerdown', fireEnhance);
+document.getElementById('btn-jump').addEventListener('pointerdown', tryJump);
+
+// --- 7. SCALABLE MULTIPLAYER (UP TO 100 PLAYERS STAR RELAY) ---
+let peer = null;
+const MAX_PLAYERS = 100;
+
+function initPeerJS() {
+    const randomId = 'hero-' + Math.floor(1000 + Math.random() * 9000); peer = new Peer(randomId);
+    peer.on('open', (id) => document.getElementById('my-peer-id').innerText = id);
+    peer.on('connection', (conn) => {
+        if (remotePlayers.size >= MAX_PLAYERS) {
+            conn.on('open', () => { conn.send({ type: 'DECLINE' }); conn.close(); });
+            return;
+        }
+        document.getElementById('requester-id').innerText = conn.peer;
+        const modal = document.getElementById('join-request-modal'); modal.classList.remove('modal-hidden');
+        document.getElementById('btn-accept-join').onclick = () => { modal.classList.add('modal-hidden'); setupServerConnection(conn); conn.send({ type: 'ACCEPT' }); };
+        document.getElementById('btn-decline-join').onclick = () => { modal.classList.add('modal-hidden'); conn.send({ type: 'DECLINE' }); conn.close(); };
+    });
+}
+initPeerJS();
+
+document.getElementById('btn-connect').addEventListener('click', () => {
+    const targetId = document.getElementById('target-peer-id').value.trim(); if (!targetId) return alert('Please enter a host user ID!');
+    document.getElementById('connection-status').innerText = "Requesting host approval..."; const conn = peer.connect(targetId); setupClientConnection(conn);
+});
+
+function broadcastToAll(data, excludePeerId = null) {
+    for (const [id, r] of remotePlayers.entries()) {
+        if (r.isDirect && r.conn && r.conn.open && id !== excludePeerId) r.conn.send(data);
+    }
+}
+
+function sendDirectMessage(peerId, data) {
+    const r = remotePlayers.get(peerId);
+    if (r && r.isDirect && r.conn && r.conn.open) {
+        r.conn.send(data);
+    } else {
+        for (const [id, directPeer] of remotePlayers.entries()) {
+            if (directPeer.isDirect && directPeer.conn && directPeer.conn.open) {
+                directPeer.conn.send({ type: 'FORWARD', target: peerId, payload: data });
+                break;
+            }
+        }
+    }
+}
+
+function setupServerConnection(conn) {
+    remotePlayers.set(conn.peer, { conn: conn, mesh: null, isDirect: true });
+    
+    conn.on('data', (data) => {
+        if (data.type === 'FORWARD') {
+            const targetPeer = remotePlayers.get(data.target);
+            if (targetPeer && targetPeer.isDirect && targetPeer.conn && targetPeer.conn.open) {
+                targetPeer.conn.send(data.payload);
+            }
+        }
+        else if (data.type === 'POS') {
+            let r = remotePlayers.get(conn.peer);
+            if (!r.mesh || r.mesh.metadata.charIndex !== data.charIndex) {
+                if (r.mesh) r.mesh.dispose();
+                r.mesh = buildCharacterModel(data.charIndex);
+            }
+            r.mesh.position.set(data.x, data.y, data.z);
+            r.mesh.rotation.y = data.rotY;
+            r.mesh.metadata.isMoving = data.isMoving;
+            r.mesh.metadata.houseId = data.houseId;
+            updateFloatingHPBar(r.mesh, data.hp);
+
+            for (const [otherId, otherData] of remotePlayers.entries()) {
+                if (otherId !== conn.peer && otherData.isDirect && otherData.conn && otherData.conn.open) {
+                    otherData.conn.send({ type: 'REMOTE_POS', peerId: conn.peer, ...data });
+                }
+            }
+        } else if (data.type === 'GESTURE') {
+            let r = remotePlayers.get(conn.peer);
+            if (r && r.mesh) r.mesh.metadata.gestureState = { type: data.gType, startTime: performance.now() / 1000, duration: data.gDuration };
+            broadcastToAll({ type: 'GESTURE', peerId: conn.peer, gType: data.gType, gDuration: data.gDuration }, conn.peer);
+        } else if (data.type === 'HIT_OBJ') {
+            const obj = destructibles.find(d => d.id === data.id); if(obj) damageDestructible(obj, data.damage, true, conn.peer);
+        } else if (data.type === 'ITEM_PICKUP') {
+            const it = items.find(i => i.id === data.id); if(it) { it.active = false; it.mesh.setEnabled(false); broadcastToAll(data, conn.peer); }
+        }
+    });
+    
+    conn.on('close', () => {
+        let r = remotePlayers.get(conn.peer);
+        if (r && r.mesh) r.mesh.dispose();
+        remotePlayers.delete(conn.peer);
+        broadcastToAll({ type: 'PLAYER_DISCONNECT', peerId: conn.peer });
+    });
+}
+
+function setupClientConnection(conn) {
+    remotePlayers.set(conn.peer, { conn: conn, mesh: null, isDirect: true });
+    
+    conn.on('open', () => document.getElementById('connection-status').innerText = "Connected! Awaiting response...");
+    conn.on('data', (data) => {
+        if (data.type === 'ACCEPT') document.getElementById('connection-status').innerText = "Host accepted! Entering world...";
+        else if (data.type === 'DECLINE') { document.getElementById('connection-status').innerText = "Declined."; alert("Host declined your request or lobby is full."); } 
+        else if (data.type === 'REMOTE_POS' || data.type === 'POS') {
+            const pId = data.peerId || conn.peer;
+            let r = remotePlayers.get(pId);
+            
+            if (!r) { r = { conn: null, mesh: null, isDirect: false }; remotePlayers.set(pId, r); }
+            if (!r.mesh || r.mesh.metadata.charIndex !== data.charIndex) {
+                if (r.mesh) r.mesh.dispose();
+                r.mesh = buildCharacterModel(data.charIndex);
+            }
+            r.mesh.position.set(data.x, data.y, data.z);
+            r.mesh.rotation.y = data.rotY;
+            r.mesh.metadata.isMoving = data.isMoving;
+            r.mesh.metadata.houseId = data.houseId;
+            updateFloatingHPBar(r.mesh, data.hp);
+        } else if (data.type === 'PLAYER_DISCONNECT') {
+            let r = remotePlayers.get(data.peerId);
+            if (r && r.mesh) r.mesh.dispose();
+            remotePlayers.delete(data.peerId);
+        } else if (data.type === 'GESTURE') {
+            const r = remotePlayers.get(data.peerId || conn.peer);
+            if (r && r.mesh) r.mesh.metadata.gestureState = { type: data.gType, startTime: performance.now() / 1000, duration: data.gDuration };
+        } else if (data.type === 'HIT') { takeDamage(data.damage); }
+        else if (data.type === 'HIT_OBJ') { const obj = destructibles.find(d => d.id === data.id); if(obj) damageDestructible(obj, data.damage, false); }
+        else if (data.type === 'ITEM_PICKUP') { const it = items.find(i => i.id === data.id); if(it) { it.active = false; it.mesh.setEnabled(false); } }
+    });
+    
+    conn.on('close', () => {
+        document.getElementById('connection-status').innerText = "Disconnected.";
+        for (const [id, r] of remotePlayers.entries()) { if (r.mesh) r.mesh.dispose(); }
+        remotePlayers.clear();
+    });
+}
+
+setInterval(() => {
+    if (playerMesh) {
+        const payload = {
+            type: 'POS', x: playerMesh.position.x, y: playerMesh.position.y, z: playerMesh.position.z, rotY: playerMesh.rotation.y,
+            isMoving: (moveVector.x !== 0 || moveVector.y !== 0), charIndex: activeCharIndex, hp: playerHP, houseId: localHouseId
+        };
+        for (const [id, r] of remotePlayers.entries()) {
+            if (r.isDirect && r.conn && r.conn.open) r.conn.send(payload);
+        }
+    }
+}, 50);
+
+// --- 8. EDIT MODE ---
+let editMode = false;
+const settingsBtn = document.getElementById('btn-settings'); const editDoneBtn = document.getElementById('btn-edit-done'); const editHint = document.getElementById('edit-hint');
+function makeDraggable(el) {
+    let dragging = false; let startX = 0, startY = 0, origLeft = 0, origTop = 0;
+    el.addEventListener('pointerdown', (e) => { if (!editMode) return; dragging = true; el.setPointerCapture(e.pointerId); const rect = el.getBoundingClientRect(); origLeft = rect.left; origTop = rect.top; startX = e.clientX; startY = e.clientY; e.stopPropagation(); });
+    el.addEventListener('pointermove', (e) => { if (!dragging) return; el.style.left = (origLeft + (e.clientX - startX)) + 'px'; el.style.top = (origTop + (e.clientY - startY)) + 'px'; el.style.right = 'auto'; el.style.bottom = 'auto'; });
+    el.addEventListener('pointerup', () => dragging = false);
+}
+[document.getElementById('joystick-zone'), document.getElementById('jump-zone'), document.getElementById('action-zone'), document.getElementById('character-selection'), document.getElementById('multiplayer-zone')].forEach(makeDraggable);
+settingsBtn.addEventListener('click', () => { editMode = true; document.body.classList.add('edit-mode'); settingsBtn.style.display = 'none'; editDoneBtn.style.display = 'block'; editHint.style.display = 'block'; });
+editDoneBtn.addEventListener('click', () => { editMode = false; document.body.classList.remove('edit-mode'); editDoneBtn.style.display = 'none'; editHint.style.display = 'none'; settingsBtn.style.display = 'block'; });
+
+// --- 9. RENDER LOOP ---
+const speed = 0.25; const camDistance = 15; const CHEST_HEIGHT = 1.3;
+
+function animateCharacter(mesh, isMovingLocal, gestureData, delta) {
+    if (!mesh) return;
+    if (isMovingLocal) mesh.metadata.walkCycle += 15 * delta; else mesh.metadata.walkCycle = 0;
+    let cycle = mesh.metadata.walkCycle;
+    let leftArmRot = Math.sin(cycle) * 0.6; let rightArmRot = -Math.sin(cycle) * 0.6; let leftLegRot = -Math.sin(cycle) * 0.6; let rightLegRot = Math.sin(cycle) * 0.6;
+    if (gestureData) {
+        let t = (performance.now() / 1000 - gestureData.startTime) / gestureData.duration;
+        if (t >= 1) mesh.metadata.gestureState = null;
+        else { if (gestureData.type === 'punch') rightArmRot = Math.sin(t * Math.PI) * -1.8; else if (gestureData.type === 'raise') { leftArmRot = Math.sin(t * Math.PI) * -2.5; rightArmRot = Math.sin(t * Math.PI) * -2.5; } }
+    }
+    mesh.metadata.leftArmPivot.rotation.x = leftArmRot; mesh.metadata.rightArmPivot.rotation.x = rightArmRot;
+    mesh.metadata.leftLegPivot.rotation.x = leftLegRot; mesh.metadata.rightLegPivot.rotation.x = rightLegRot;
+}
+
+scene.registerBeforeRender(() => {
+    const delta = engine.getDeltaTime() / 1000;
+    if (mana < MAX_MANA) { mana = Math.min(MAX_MANA, mana + MANA_REGEN_PER_SEC * delta); updateManaUI(); }
+
+    let inHouse = false;
+    for(const h of houses) {
+        if (Math.sqrt(Math.pow(playerMesh.position.x - h.x, 2) + Math.pow(playerMesh.position.z - h.z, 2)) < h.radius) {
+            localHouseId = h.id; h.roofMat.alpha = 0.15; inHouse = true;
+        } else { h.roofMat.alpha = 1.0; }
+    }
+    if(!inHouse) localHouseId = 0;
+
+    for (const [id, rPlayer] of remotePlayers.entries()) {
+        if (rPlayer.mesh) {
+            const rHouseId = rPlayer.mesh.metadata.houseId || 0;
+            rPlayer.mesh.setEnabled(rHouseId === localHouseId);
+        }
+    }
+
+    items.forEach(item => {
+        if(item.active) {
+            item.mesh.rotation.y += delta * 1.5;
+            item.mesh.position.y = getTerrainHeight(item.x, item.z) + 1.2 + Math.sin(performance.now()/200)*0.2;
+            if (BABYLON.Vector3.Distance(playerMesh.position, item.mesh.position) < 1.5) {
+                item.active = false; item.mesh.setEnabled(false); playerHP = MAX_HP; updateFloatingHPBar(playerMesh, playerHP);
+                playTone({freq: 600, freqEnd: 1200, duration: 0.4});
+                broadcastToAll({ type: 'ITEM_PICKUP', id: item.id });
+            }
+        }
+    });
+
+    const feetY = playerMesh.position.y;
+    if (moveVector.x !== 0 || moveVector.y !== 0) {
+        const dx = moveVector.x; const dy = moveVector.y; 
+        const cosA = Math.cos(cameraAngleH); const sinA = Math.sin(cameraAngleH);
+        const moveX = dx * cosA + dy * sinA; const moveZ = dx * sinA - dy * cosA;
+        const len = Math.sqrt(moveX * moveX + moveZ * moveZ);
+        if (len > 0) {
+            const normX = moveX / len; const normZ = moveZ / len;
+            const currentSpeed = speed * Math.min(1, Math.sqrt(dx * dx + dy * dy));
+            let nextX = playerMesh.position.x + normX * currentSpeed; let nextZ = playerMesh.position.z + normZ * currentSpeed;
+            
+            for (const obj of destructibles) {
+                const combinedRadius = obj.radius + PLAYER_RADIUS;
+                const objX = obj.node.position.x + (obj.offsetX || 0); const objZ = obj.node.position.z + (obj.offsetZ || 0);
+                const dX = nextX - objX; const dZ = nextZ - objZ;
+                const dist = Math.sqrt(dX * dX + dZ * dZ);
+                if (dist < combinedRadius) {
+                    if (obj.hoppable && feetY >= obj.topY - 0.1) continue;
+                    const pushRatio = combinedRadius / dist; nextX = objX + dX * pushRatio; nextZ = objZ + dZ * pushRatio;
+                }
+            }
+            playerMesh.position.x = nextX; playerMesh.position.z = nextZ;
+            if (!playerMesh.metadata.gestureState) playerMesh.rotation.y = Math.atan2(normX, normZ);
+        }
+    }
+
+    let standingGroundY = getTerrainHeight(playerMesh.position.x, playerMesh.position.z);
+    for (const obj of destructibles) {
+        if (!obj.hoppable) continue;
+        const objX = obj.node.position.x + (obj.offsetX || 0); const objZ = obj.node.position.z + (obj.offsetZ || 0);
+        if (Math.sqrt(Math.pow(playerMesh.position.x - objX, 2) + Math.pow(playerMesh.position.z - objZ, 2)) < obj.radius && obj.topY > standingGroundY) standingGroundY = obj.topY;
+    }
+
+    if (isJumping) {
+        velocityY += GRAVITY; playerMesh.position.y += velocityY;
+        if (playerMesh.position.y <= standingGroundY) { playerMesh.position.y = standingGroundY; velocityY = 0; isJumping = false; }
+    } else { playerMesh.position.y = standingGroundY; }
+
+    animateCharacter(playerMesh, (moveVector.x !== 0 || moveVector.y !== 0), playerMesh.metadata.gestureState, delta);
+    for (const [id, rPlayer] of remotePlayers.entries()) {
+        if (rPlayer.mesh && rPlayer.mesh.isEnabled()) animateCharacter(rPlayer.mesh, rPlayer.mesh.metadata.isMoving, rPlayer.mesh.metadata.gestureState, delta);
+    }
+
+    for (let i = visualEffects.length - 1; i >= 0; i--) { if (visualEffects[i].update()) { visualEffects[i].mesh.dispose(); visualEffects.splice(i, 1); } }
+
+    const targetCamX = playerMesh.position.x + Math.sin(cameraAngleH) * Math.cos(cameraAngleV) * camDistance;
+    const targetCamZ = playerMesh.position.z - Math.cos(cameraAngleH) * Math.cos(cameraAngleV) * camDistance;
+    const targetCamY = playerMesh.position.y + CHEST_HEIGHT + Math.sin(cameraAngleV) * camDistance;
+
+    camera.position = BABYLON.Vector3.Lerp(camera.position, new BABYLON.Vector3(targetCamX, targetCamY, targetCamZ), 0.1);
+    camera.setTarget(new BABYLON.Vector3(playerMesh.position.x, playerMesh.position.y + CHEST_HEIGHT, playerMesh.position.z));
+});
+
+engine.runRenderLoop(() => scene.render()); window.addEventListener('resize', () => engine.resize());
