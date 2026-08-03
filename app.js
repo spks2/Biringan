@@ -67,7 +67,18 @@ const groundMesh = BABYLON.MeshBuilder.CreateGround('ground', { width: worldSize
     const normals = []; BABYLON.VertexData.ComputeNormals(positions, groundMesh.getIndices(), normals);
     groundMesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, normals);
 })();
-const groundMat = new BABYLON.StandardMaterial('groundMat', scene); groundMat.specularColor = new BABYLON.Color3(0, 0, 0); groundMesh.material = groundMat; groundMesh.receiveShadows = true;
+
+// Ground material & land shading texture setup
+const groundMat = new BABYLON.StandardMaterial('groundMat', scene);
+groundMat.specularColor = new BABYLON.Color3(0, 0, 0);
+
+const landTexture = new BABYLON.Texture("objects/landShading.png", scene);
+landTexture.uScale = 15;
+landTexture.vScale = 15;
+groundMat.diffuseTexture = landTexture;
+
+groundMesh.material = groundMat;
+groundMesh.receiveShadows = true;
 
 const river = BABYLON.MeshBuilder.CreateGround('river', { width: worldSize * 1.2, height: 26 }, scene); river.rotation.y = Math.PI / 4; river.position.y = -1.6;
 const riverMat = new BABYLON.StandardMaterial('riverMat', scene); riverMat.diffuseColor = new BABYLON.Color3(0.18, 0.45, 0.75); riverMat.alpha = 0.8; river.material = riverMat;
@@ -107,7 +118,7 @@ function spawnTree(id, x, z) {
     if (baseTree) {
         const clone = baseTree.clone("treeClone_" + id);
         clone.isVisible = true;
-        const scale = 0.7 + prng() * 0.8; // Random scale from 0.7x to 1.5x
+        const scale = 0.7 + prng() * 0.8;
         clone.scaling.set(scale, scale, scale);
         clone.rotation.y = prng() * Math.PI * 2;
         clone.parent = treeGroup;
@@ -132,7 +143,7 @@ function spawnStone(id, x, z) {
     if (baseRock) {
         const clone = baseRock.clone("rockClone_" + id);
         clone.isVisible = true;
-        const scale = 0.5 + prng() * 1.2; // Random scale from 0.5x to 1.7x
+        const scale = 0.5 + prng() * 1.2;
         clone.scaling.set(scale, scale, scale);
         clone.rotation.set(prng() * Math.PI, prng() * Math.PI, prng() * Math.PI);
         clone.parent = stoneGroup;
@@ -156,7 +167,7 @@ function spawnBush(x, z) {
         for(let i=0; i<bushCount; i++) {
             const clone = baseBush.clone("bushClone");
             clone.isVisible = true;
-            const scale = 0.6 + prng() * 1.0; // Random scale from 0.6x to 1.6x
+            const scale = 0.6 + prng() * 1.0;
             clone.scaling.set(scale, scale, scale);
             clone.rotation.y = prng() * Math.PI * 2;
             clone.position.set(x + (prng()-0.5)*1.5, groundY, z + (prng()-0.5)*1.5);
@@ -526,6 +537,9 @@ function setupServerConnection(conn) {
             const obj = destructibles.find(d => d.id === data.id); if(obj) damageDestructible(obj, data.damage, true, conn.peer);
         } else if (data.type === 'ITEM_PICKUP') {
             const it = items.find(i => i.id === data.id); if(it) { it.active = false; it.mesh.setEnabled(false); broadcastToAll(data, conn.peer); }
+        } else if (data.type === 'HIT') {
+            // Allows the host player to take damage from clients
+            takeDamage(data.damage);
         }
     });
     
