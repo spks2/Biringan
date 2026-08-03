@@ -80,14 +80,33 @@ groundMat.diffuseTexture = landTexture;
 groundMesh.material = groundMat;
 groundMesh.receiveShadows = true;
 
-const river = BABYLON.MeshBuilder.CreateGround('river', { width: worldSize * 1.2, height: 26 }, scene); river.rotation.y = Math.PI / 4; river.position.y = -1.6;
-const riverMat = new BABYLON.StandardMaterial('riverMat', scene); riverMat.diffuseColor = new BABYLON.Color3(0.18, 0.45, 0.75); riverMat.alpha = 0.8; river.material = riverMat;
+// River setup with texture and transparency
+const river = BABYLON.MeshBuilder.CreateGround('river', { width: worldSize * 1.2, height: 26 }, scene); 
+river.rotation.y = Math.PI / 4; 
+river.position.y = -1.6;
+const riverMat = new BABYLON.StandardMaterial('riverMat', scene); 
+riverMat.diffuseColor = new BABYLON.Color3(1, 1, 1); // White base to let texture show properly
+const waterTexture = new BABYLON.Texture("objects/water.jpg", scene);
+waterTexture.uScale = 20; 
+waterTexture.vScale = 4;
+riverMat.diffuseTexture = waterTexture;
+riverMat.alpha = 0.5; // Transparent to see character underneath
+riverMat.transparencyMode = BABYLON.Material.MATERIAL_ALPHABLEND;
+river.material = riverMat;
 
 // --- 3. ENVIRONMENT OBJECTS ---
 const destructibles = []; const houses = []; const items = [];
-const trunkMat = makeStandardMaterial('trunkMat', new BABYLON.Color3(0.42, 0.28, 0.18));
+
+// Trees and Leaves
+const trunkMat = makeStandardMaterial('trunkMat', new BABYLON.Color3(1, 1, 1));
+trunkMat.diffuseTexture = new BABYLON.Texture("objects/treeBody.jpg", scene);
 const leafMat = makeStandardMaterial('leafMat', new BABYLON.Color3(0.24, 0.52, 0.24));
-const stoneMat = makeStandardMaterial('stoneMat', new BABYLON.Color3(0.4, 0.4, 0.43));
+
+// Stones
+const stoneMat = makeStandardMaterial('stoneMat', new BABYLON.Color3(1, 1, 1));
+stoneMat.diffuseTexture = new BABYLON.Texture("objects/stone.jpg", scene);
+
+// Bushes
 const bushMat = makeStandardMaterial('bushMat', new BABYLON.Color3(0.15, 0.4, 0.15));
 
 let baseTree = null, baseRock = null, baseBush = null;
@@ -538,7 +557,6 @@ function setupServerConnection(conn) {
         } else if (data.type === 'ITEM_PICKUP') {
             const it = items.find(i => i.id === data.id); if(it) { it.active = false; it.mesh.setEnabled(false); broadcastToAll(data, conn.peer); }
         } else if (data.type === 'HIT') {
-            // Allows the host player to take damage from clients
             takeDamage(data.damage);
         }
     });
