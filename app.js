@@ -72,6 +72,11 @@ const groundMesh = BABYLON.MeshBuilder.CreateGround('ground', { width: worldSize
 const groundMat = new BABYLON.StandardMaterial('groundMat', scene);
 groundMat.specularColor = new BABYLON.Color3(0, 0, 0);
 
+const landTexture = new BABYLON.Texture("objects/landShading.png", scene);
+landTexture.uScale = 15;
+landTexture.vScale = 15;
+groundMat.diffuseTexture = landTexture;
+
 groundMesh.material = groundMat;
 groundMesh.receiveShadows = true;
 
@@ -80,7 +85,11 @@ const river = BABYLON.MeshBuilder.CreateGround('river', { width: worldSize * 1.2
 river.rotation.y = Math.PI / 4; 
 river.position.y = -1.6;
 const riverMat = new BABYLON.StandardMaterial('riverMat', scene); 
-riverMat.diffuseColor = new BABYLON.Color3(0.25, 0.45, 0.75); // Flat water color
+riverMat.diffuseColor = new BABYLON.Color3(1, 1, 1); // White base to let texture show properly
+const waterTexture = new BABYLON.Texture("objects/water.jpg", scene);
+waterTexture.uScale = 20; 
+waterTexture.vScale = 4;
+riverMat.diffuseTexture = waterTexture;
 riverMat.alpha = 0.5; // Transparent to see character underneath
 riverMat.transparencyMode = BABYLON.Material.MATERIAL_ALPHABLEND;
 river.material = riverMat;
@@ -89,11 +98,13 @@ river.material = riverMat;
 const destructibles = []; const houses = []; const items = [];
 
 // Trees and Leaves
-const trunkMat = makeStandardMaterial('trunkMat', new BABYLON.Color3(0.4, 0.28, 0.16));
+const trunkMat = makeStandardMaterial('trunkMat', new BABYLON.Color3(1, 1, 1));
+trunkMat.diffuseTexture = new BABYLON.Texture("objects/treeBody.jpg", scene);
 const leafMat = makeStandardMaterial('leafMat', new BABYLON.Color3(0.24, 0.52, 0.24));
 
 // Stones
-const stoneMat = makeStandardMaterial('stoneMat', new BABYLON.Color3(0.55, 0.55, 0.58));
+const stoneMat = makeStandardMaterial('stoneMat', new BABYLON.Color3(1, 1, 1));
+stoneMat.diffuseTexture = new BABYLON.Texture("objects/stone.jpg", scene);
 
 // Bushes
 const bushMat = makeStandardMaterial('bushMat', new BABYLON.Color3(0.15, 0.4, 0.15));
