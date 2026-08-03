@@ -106,8 +106,13 @@ const leafMat = makeStandardMaterial('leafMat', new BABYLON.Color3(0.24, 0.52, 0
 const stoneMat = makeStandardMaterial('stoneMat', new BABYLON.Color3(1, 1, 1));
 stoneMat.diffuseTexture = new BABYLON.Texture("objects/stone.jpg", scene);
 
-// Bushes
-const bushMat = makeStandardMaterial('bushMat', new BABYLON.Color3(0.15, 0.4, 0.15));
+// Bushes / grass foliage (shared leaf texture)
+const bushMat = makeStandardMaterial('bushMat', new BABYLON.Color3(1, 1, 1));
+bushMat.diffuseTexture = new BABYLON.Texture("objects/bushes.png", scene);
+bushMat.diffuseTexture.hasAlpha = true;
+bushMat.useAlphaFromDiffuseTexture = true;
+bushMat.backFaceCulling = false; // visible from both sides since it's a thin leaf card
+bushMat.specularColor = new BABYLON.Color3(0, 0, 0);
 
 let baseTree = null;
 
@@ -160,23 +165,62 @@ function spawnStone(id, x, z) {
     stoneGroup.position.set(x, groundY, z);
     
     const meshes = [];
-    const stone = BABYLON.MeshBuilder.CreateIcoSphere('stoneMesh', { radius: 1.2, subdivisions: 1 }, scene);
-    stone.position.y = 0.6; stone.material = stoneMat; stone.parent = stoneGroup;
-    stone.rotation.set(prng(), prng(), prng()); stone.scaling.set(1, 0.6 + prng() * 0.4, 1);
-    shadowGenerator.addShadowCaster(stone);
-    meshes.push(stone);
-    destructibles.push({ id, node: stoneGroup, meshes: meshes, hp: 3, radius: 1.5, hoppable: true, topY: groundY + 1.2, mat: stoneMat });
+    const rockCount = 2 + Math.floor(prng() * 3); // 2-4 rocks clustered into one formation
+    for (let i = 0; i < rockCount; i++) {
+        const baseRadius = 0.5 + prng() * 0.6;
+        // subdivisions:2 + flat:true gives faceted, jagged normals instead of a smooth ball
+        const rock = BABYLON.MeshBuilder.CreateIcoSphere('stoneMesh', { radius: baseRadius, subdivisions: 2, flat: true }, scene);
+        // non-uniform scaling breaks the perfect-sphere silhouette into a lumpy rock shape
+        rock.scaling.set(0.8 + prng() * 0.5, 0.5 + prng() * 0.4, 0.8 + prng() * 0.5);
+        rock.position.set((prng() - 0.5) * 1.4, baseRadius * 0.35, (prng() - 0.5) * 1.4);
+        rock.rotation.set(prng() * Math.PI, prng() * Math.PI, prng() * Math.PI);
+        rock.material = stoneMat;
+        rock.parent = stoneGroup;
+        shadowGenerator.addShadowCaster(rock);
+        meshes.push(rock);
+    }
+
+    // Small grass tufts scattered around the base of the rocks
+    const grassCount = 5 + Math.floor(prng() * 5);
+    for (let i = 0; i < grassCount; i++) {
+        const angle = prng() * Math.PI * 2;
+        const dist = 1.1 + prng() * 0.9;
+        const gSize = 0.4 + prng() * 0.35;
+        const blade1 = BABYLON.MeshBuilder.CreatePlane('grassBlade', { size: gSize }, scene);
+        blade1.material = bushMat; // bushes.png shading, shared with the bushes
+        blade1.position.set(Math.cos(angle) * dist, gSize * 0.4, Math.sin(angle) * dist);
+        blade1.rotation.y = prng() * Math.PI * 2;
+        blade1.parent = stoneGroup;
+        const blade2 = blade1.clone('grassBlade2');
+        blade2.rotation.y += Math.PI / 2; // crossed quads so the tuft reads from any angle
+    }
+
+    destructibles.push({ id, node: stoneGroup, meshes: meshes, hp: 3, radius: 1.5, hoppable: true, topY: groundY + 1.3, mat: stoneMat });
 }
 
 function spawnBush(x, z) {
     const groundY = getTerrainHeight(x, z);
-    
-    const bushCount = 2 + Math.floor(prng() * 3);
-    for(let i=0; i<bushCount; i++) {
-        const bush = BABYLON.MeshBuilder.CreateIcoSphere('bush', { radius: 1.5, subdivisions: 2 }, scene);
-        bush.position.set(x + (prng()-0.5)*1.5, groundY + 0.8 + (prng()*0.5), z + (prng()-0.5)*1.5); bush.material = bushMat;
-        const scale = 0.6 + prng() * 2.5;
-        bush.scaling.set(scale, scale * 0.7, scale);
+
+    const clusterCount = 4 + Math.floor(prng() * 4); // 4-7 leaf clumps make up one bush
+    const bushRadius = 0.9 + prng() * 0.6;
+    for (let i = 0; i < clusterCount; i++) {
+        const angle = prng() * Math.PI * 2;
+        const dist = prng() * bushRadius;
+        const px = x + Math.cos(angle) * dist;
+        const pz = z + Math.sin(angle) * dist;
+        const size = 0.8 + prng() * 0.9; // random leaf-clump size for variety
+        const py = groundY + size * 0.35 + prng() * 0.35;
+
+        const leaf1 = BABYLON.MeshBuilder.CreatePlane('leaf', { size: size }, scene);
+        leaf1.material = bushMat;
+        leaf1.position.set(px, py, pz);
+        leaf1.rotation.y = prng() * Math.PI * 2;
+        leaf1.rotation.x = (prng() - 0.5) * 0.4;
+        shadowGenerator.addShadowCaster(leaf1);
+
+        const leaf2 = leaf1.clone('leaf2'); // cross the quads so it reads as leafy from any angle
+        leaf2.rotation.y += Math.PI / 2;
+        shadowGenerator.addShadowCaster(leaf2);
     }
 }
 
