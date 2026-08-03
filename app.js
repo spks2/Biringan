@@ -39,6 +39,16 @@ function prng() {
 const worldSize = 250;
 const mountainPeaks = [ { x: 75, z: 75, r: 45, h: 22 }, { x: -75, z: 75, r: 45, h: 19 }, { x: 75, z: -75, r: 45, h: 24 }, { x: -75, z: -75, r: 45, h: 20 } ];
 
+// --- STADIUM ARENA placement (fixed spot, clear of mountains/river) ---
+const STADIUM_CENTER = { x: 90, z: 20 };
+const STADIUM_ARENA_RADIUS = 11;      // the flat fighting stage
+const STADIUM_TIER_COUNT = 4;         // rings of audience seating
+const STADIUM_TIER_DEPTH = 3.2;       // radial depth of each seating tier
+const STADIUM_TIER_RISE = 1.6;        // height gain per tier
+const STADIUM_ENTRANCE_HALF_ANGLE = 0.35; // radians, gap in the seating/wall for the entrance
+const STADIUM_OUTER_RADIUS = STADIUM_ARENA_RADIUS + 1.5 + STADIUM_TIER_COUNT * STADIUM_TIER_DEPTH + 1.5;
+const STADIUM_EXCLUSION_RADIUS = STADIUM_OUTER_RADIUS + 6; // keep procedural trees/stones/bushes clear of it
+
 function getTerrainHeight(x, z) {
     let h = Math.sin(x * 0.03) * Math.cos(z * 0.03) * 3;
     h += Math.sin(x * 0.07 + 10) * Math.cos(z * 0.05 + 5) * 1.4;
@@ -305,6 +315,7 @@ async function initEnvironment() {
     for (let i = 0; i < 260; i++) {
         const randX = (prng() - 0.5) * (worldSize - 20); const randZ = (prng() - 0.5) * (worldSize - 20);
         if (Math.abs(randX) < 15 && Math.abs(randZ) < 15) continue;
+        if (Math.sqrt((randX - STADIUM_CENTER.x) ** 2 + (randZ - STADIUM_CENTER.z) ** 2) < STADIUM_EXCLUSION_RADIUS) continue;
         let rng = prng();
         if(rng < 0.04) spawnHouse(objectCounter++, randX, randZ);
         else if(rng < 0.32) spawnTree(objectCounter++, randX, randZ);
@@ -313,6 +324,153 @@ async function initEnvironment() {
     }
 }
 initEnvironment();
+
+// --- STADIUM ARENA: tournament stage + tiered audience + cheering crowd ---
+const arenaMat = makeStandardMaterial('arenaMat', new BABYLON.Color3(0.72, 0.68, 0.6));
+const benchMat = makeStandardMaterial('benchMat', new BABYLON.Color3(0.55, 0.42, 0.3));
+const stadiumWallMat = makeStandardMaterial('stadiumWallMat', new BABYLON.Color3(0.6, 0.58, 0.55));
+const crowdColors = [
+    new BABYLON.Color3(0.85, 0.2, 0.2), new BABYLON.Color3(0.2, 0.4, 0.85), new BABYLON.Color3(0.9, 0.8, 0.2),
+    new BABYLON.Color3(0.2, 0.75, 0.35), new BABYLON.Color3(0.85, 0.45, 0.15), new BABYLON.Color3(0.8, 0.8, 0.85)
+];
+
+function isInStadiumEntranceGap(angle) {
+    // Entrance faces back toward the main map (the -x direction from the stadium center)
+    const diff = Math.abs(((angle - Math.PI + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+    return diff < STADIUM_ENTRANCE_HALF_ANGLE;
+}
+
+function buildCrowdBase(color) {
+    const body = BABYLON.MeshBuilder.CreateCapsule('crowdBody', { height: 1.1, radius: 0.22 }, scene);
+    body.position.y = 0.55;
+    const head = BABYLON.MeshBuilder.CreateSphere('crowdHead', { diameter: 0.34 }, scene);
+    head.position.y = 1.25;
+    const merged = BABYLON.Mesh.MergeMeshes([body, head], true, true, undefined, false, true);
+    merged.material = makeUnlitMaterial('crowdMat_' + color.toHexString(), color);
+    merged.isVisible = false;
+    return merged;
+}
+const crowdBaseMeshes = crowdColors.map(buildCrowdBase);
+const crowdInstances = []; // { inst, baseY, phase } used for the constant cheering bob
+
+function spawnCrowdMember(x, z, y) {
+    const base = crowdBaseMeshes[Math.floor(prng() * crowdBaseMeshes.length)];
+    const inst = base.createInstance('crowdInst');
+    inst.position.set(x, y, z);
+    inst.rotation.y = prng() * Math.PI * 2;
+    crowdInstances.push({ inst, baseY: y, phase: prng() * Math.PI * 2 });
+}
+
+function buildStadium() {
+    const cx = STADIUM_CENTER.x, cz = STADIUM_CENTER.z;
+    const baseGroundY = getTerrainHeight(cx, cz);
+
+    // Flat plaza beneath everything so terrain bumps don't poke through the structure
+    const plaza = BABYLON.MeshBuilder.CreateDisc('stadiumPlaza', { radius: STADIUM_OUTER_RADIUS + 3, tessellation: 48 }, scene);
+    plaza.rotation.x = Math.PI / 2;
+    plaza.position.set(cx, baseGroundY - 0.05, cz);
+    plaza.material = arenaMat;
+
+    // The fighting stage itself: a big flat circular platform, open sky above it
+    const stage = BABYLON.MeshBuilder.CreateCylinder('stadiumStage', { height: 0.4, diameter: STADIUM_ARENA_RADIUS * 2, tessellation: 48 }, scene);
+    stage.position.set(cx, baseGroundY + 0.2, cz);
+    stage.material = arenaMat;
+    stage.receiveShadows = true;
+
+    // Tiered audience seating, built ring-by-ring out of bench segments (skipping the entrance gap)
+    for (let t = 0; t < STADIUM_TIER_COUNT; t++) {
+        const tierRadius = STADIUM_ARENA_RADIUS + 1.5 + t * STADIUM_TIER_DEPTH;
+        const tierY = baseGroundY + 0.4 + t * STADIUM_TIER_RISE;
+        const segments = Math.round(tierRadius * 2.4); // more segments the further out the ring is
+        for (let s = 0; s < segments; s++) {
+            const angle = (s / segments) * Math.PI * 2;
+            if (isInStadiumEntranceGap(angle)) continue;
+            const bx = cx + Math.cos(angle) * tierRadius;
+            const bz = cz + Math.sin(angle) * tierRadius;
+            const arcLength = (Math.PI * 2 * tierRadius / segments) * 0.95;
+            const bench = BABYLON.MeshBuilder.CreateBox('bench', { width: STADIUM_TIER_DEPTH * 1.05, height: STADIUM_TIER_RISE, depth: arcLength }, scene);
+            bench.position.set(bx, tierY, bz);
+            bench.rotation.y = -angle;
+            bench.material = benchMat;
+            bench.receiveShadows = true;
+            shadowGenerator.addShadowCaster(bench);
+
+            // Seat a few crowd members on top of each bench segment
+            const seatCount = 1 + Math.floor(prng() * 2);
+            for (let c = 0; c < seatCount; c++) {
+                const seatOffset = (c - (seatCount - 1) / 2) * 0.9;
+                const sx = bx + Math.cos(angle + Math.PI / 2) * seatOffset;
+                const sz = bz + Math.sin(angle + Math.PI / 2) * seatOffset;
+                spawnCrowdMember(sx, sz, tierY + STADIUM_TIER_RISE / 2);
+            }
+        }
+    }
+
+    // Outer stadium wall enclosing the top tier, with a matching entrance gap
+    const wallHeight = 3;
+    const wallY = baseGroundY + 0.4 + STADIUM_TIER_COUNT * STADIUM_TIER_RISE + wallHeight / 2;
+    const wallSegments = Math.round(STADIUM_OUTER_RADIUS * 1.6);
+    for (let s = 0; s < wallSegments; s++) {
+        const angle = (s / wallSegments) * Math.PI * 2;
+        if (isInStadiumEntranceGap(angle)) continue;
+        const wx = cx + Math.cos(angle) * STADIUM_OUTER_RADIUS;
+        const wz = cz + Math.sin(angle) * STADIUM_OUTER_RADIUS;
+        const segWidth = (Math.PI * 2 * STADIUM_OUTER_RADIUS / wallSegments) * 1.05;
+        const wallSeg = BABYLON.MeshBuilder.CreateBox('stadiumWall', { width: segWidth, height: wallHeight, depth: 1 }, scene);
+        wallSeg.position.set(wx, wallY, wz);
+        wallSeg.rotation.y = -angle;
+        wallSeg.material = stadiumWallMat;
+        shadowGenerator.addShadowCaster(wallSeg);
+    }
+}
+buildStadium();
+
+// Crowd cheering animation - a constant gentle bob/stretch, always active regardless of proximity
+scene.registerBeforeRender(() => {
+    const t = performance.now() / 1000;
+    for (const c of crowdInstances) {
+        c.inst.position.y = c.baseY + Math.sin(t * 3 + c.phase) * 0.12;
+        c.inst.scaling.y = 1 + Math.sin(t * 3 + c.phase) * 0.05;
+    }
+});
+
+// Ambient crowd-cheering sound: fades in as the player nears/enters the stadium
+let stadiumAudioReady = false; let crowdMasterGain = null;
+function ensureStadiumAudio() {
+    if (stadiumAudioReady || !audioCtx) return;
+    stadiumAudioReady = true;
+
+    const bufferSize = audioCtx.sampleRate * 2;
+    const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+    const noise = audioCtx.createBufferSource(); noise.buffer = buffer; noise.loop = true;
+
+    const filter = audioCtx.createBiquadFilter(); filter.type = 'bandpass'; filter.frequency.value = 1000; filter.Q.value = 0.6;
+
+    // Tremolo LFO so the crowd bed pulses like continuous cheering rather than flat static
+    const tremolo = audioCtx.createGain(); tremolo.gain.value = 0.7;
+    const lfo = audioCtx.createOscillator(); lfo.frequency.value = 2.2;
+    const lfoGain = audioCtx.createGain(); lfoGain.gain.value = 0.3;
+    lfo.connect(lfoGain); lfoGain.connect(tremolo.gain); lfo.start();
+
+    crowdMasterGain = audioCtx.createGain(); crowdMasterGain.gain.value = 0;
+    noise.connect(filter); filter.connect(tremolo); tremolo.connect(crowdMasterGain); crowdMasterGain.connect(audioCtx.destination);
+    noise.start();
+}
+
+const STADIUM_AUDIBLE_RANGE = STADIUM_OUTER_RADIUS + 25;
+function updateStadiumProximity() {
+    if (!playerMesh) return;
+    const dx = playerMesh.position.x - STADIUM_CENTER.x; const dz = playerMesh.position.z - STADIUM_CENTER.z;
+    const dist = Math.sqrt(dx * dx + dz * dz);
+    if (dist < STADIUM_AUDIBLE_RANGE) ensureStadiumAudio();
+    if (crowdMasterGain && audioCtx) {
+        const targetGain = dist < STADIUM_AUDIBLE_RANGE ? Math.max(0, 0.35 * (1 - dist / STADIUM_AUDIBLE_RANGE) + 0.1) : 0;
+        crowdMasterGain.gain.setTargetAtTime(targetGain, audioCtx.currentTime, 1.0);
+    }
+}
+scene.registerBeforeRender(updateStadiumProximity);
 
 function damageDestructible(obj, damage = 1, broadcast = true, excludePeerId = null) {
     obj.hp -= damage;
