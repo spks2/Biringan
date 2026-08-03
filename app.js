@@ -109,18 +109,49 @@ stoneMat.diffuseTexture = new BABYLON.Texture("objects/stone.jpg", scene);
 // Bushes
 const bushMat = makeStandardMaterial('bushMat', new BABYLON.Color3(0.15, 0.4, 0.15));
 
+let baseTree = null;
+
+async function loadMergedMesh(filename) {
+    try {
+        const result = await BABYLON.SceneLoader.ImportMeshAsync("", "objects/", filename, scene);
+        const meshes = result.meshes.filter(m => m.geometry);
+        if (meshes.length > 0) {
+            const merged = BABYLON.Mesh.MergeMeshes(meshes, true, true, undefined, false, true);
+            if (merged) {
+                merged.isVisible = false;
+                return merged;
+            }
+        }
+    } catch (e) {
+        console.warn(`Could not load ${filename}, using primitive placeholders instead.`, e);
+    }
+    return null;
+}
+
 function spawnTree(id, x, z) {
     const groundY = getTerrainHeight(x, z); 
     const treeGroup = new BABYLON.TransformNode('tree_' + id, scene); 
     treeGroup.position.set(x, groundY, z);
-    
+    const scale = 0.6 + prng() * 1.4; // random size: some small, some large
+    treeGroup.scaling.set(scale, scale, scale);
+
     const treeMeshes = [];
-    const trunk = BABYLON.MeshBuilder.CreateCylinder('trunk', { height: 2.6, diameterTop: 0.5, diameterBottom: 0.75 }, scene);
-    trunk.position.y = 1.3; trunk.material = trunkMat; trunk.parent = treeGroup; shadowGenerator.addShadowCaster(trunk);
-    treeMeshes.push(trunk);
-    const blobs = [{ x: 0, y: 3.3, z: 0, s: 1.6 }, { x: 0.7, y: 3.0, z: 0.4, s: 1.15 }, { x: -0.7, y: 3.0, z: -0.3, s: 1.2 }];
-    blobs.forEach(b => { const blob = BABYLON.MeshBuilder.CreateSphere('leaf', { diameter: b.s * 2, segments: 8 }, scene); blob.position.set(b.x, b.y, b.z); blob.material = leafMat; blob.parent = treeGroup; shadowGenerator.addShadowCaster(blob); treeMeshes.push(blob); });
-    destructibles.push({ id, node: treeGroup, meshes: treeMeshes, hp: 2, radius: 2, hoppable: true, topY: groundY + 2.6, mat: trunkMat });
+    if (baseTree) {
+        const clone = baseTree.clone("treeClone_" + id);
+        clone.isVisible = true;
+        clone.material = trunkMat; // apply treeBody.jpg shading
+        clone.rotation.y = prng() * Math.PI * 2;
+        clone.parent = treeGroup;
+        shadowGenerator.addShadowCaster(clone);
+        treeMeshes.push(clone);
+    } else {
+        const trunk = BABYLON.MeshBuilder.CreateCylinder('trunk', { height: 2.6, diameterTop: 0.5, diameterBottom: 0.75 }, scene);
+        trunk.position.y = 1.3; trunk.material = trunkMat; trunk.parent = treeGroup; shadowGenerator.addShadowCaster(trunk);
+        treeMeshes.push(trunk);
+        const blobs = [{ x: 0, y: 3.3, z: 0, s: 1.6 }, { x: 0.7, y: 3.0, z: 0.4, s: 1.15 }, { x: -0.7, y: 3.0, z: -0.3, s: 1.2 }];
+        blobs.forEach(b => { const blob = BABYLON.MeshBuilder.CreateSphere('leaf', { diameter: b.s * 2, segments: 8 }, scene); blob.position.set(b.x, b.y, b.z); blob.material = leafMat; blob.parent = treeGroup; shadowGenerator.addShadowCaster(blob); treeMeshes.push(blob); });
+    }
+    destructibles.push({ id, node: treeGroup, meshes: treeMeshes, hp: 2, radius: 2 * scale, hoppable: true, topY: groundY + 2.6 * scale, mat: trunkMat });
 }
 
 function spawnStone(id, x, z) {
@@ -181,7 +212,9 @@ function spawnHouse(id, x, z) {
     items.push({ id: `item_${id}`, mesh: crystal, active: true, x, z });
 }
 
-function initEnvironment() {
+async function initEnvironment() {
+    baseTree = await loadMergedMesh("tree.obj");
+
     let objectCounter = 0;
     for (let i = 0; i < 200; i++) {
         const randX = (prng() - 0.5) * (worldSize - 20); const randZ = (prng() - 0.5) * (worldSize - 20);
